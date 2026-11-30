@@ -28,9 +28,11 @@ namespace StudyDesk {
     public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
     public const long WS_CHILD = 0x40000000L;
+    public const long WS_CLIPSIBLINGS = 0x04000000L;
     public const long WS_POPUP = 0x80000000L;
     public const long WS_EX_LAYERED = 0x00080000L;
     public const long WS_EX_NOREDIRECTIONBITMAP = 0x00200000L;
+    public const uint GW_HWNDNEXT = 2;
     public const uint LWA_ALPHA = 0x00000002;
     public const uint SMTO_NORMAL = 0x0000;
     public const uint SWP_NOACTIVATE = 0x0010;
@@ -58,6 +60,9 @@ namespace StudyDesk {
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetParent(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
 
     [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr hwnd);
@@ -114,10 +119,20 @@ namespace StudyDesk {
     }
 
     public static bool IsRaisedDesktop { get; private set; }
+    public static IntPtr ShellHost { get; private set; }
     public static IntPtr ShellView { get; private set; }
     public static IntPtr WorkerW { get; private set; }
 
-    // Win11 raised desktop 使用 Progman；桌面摆件需位于图标层上方才能接收鼠标。
+    public static bool IsAboveSibling(IntPtr widget, IntPtr sibling) {
+      if (sibling == IntPtr.Zero) return true;
+      for (var next = GetWindow(widget, GW_HWNDNEXT); next != IntPtr.Zero; next = GetWindow(next, GW_HWNDNEXT)) {
+        if (next == sibling) return true;
+      }
+      return false;
+    }
+
+    // 无论 Win10 还是 Win11 raised desktop，摆件都必须挂在包含 SHELLDLL_DefView 的宿主内
+    // 并置于图标层上方才能接收鼠标；挂到下方壁纸 WorkerW 会被全屏图标层拦截全部输入。
     public static IntPtr FindDesktopHost() {
       var progman = FindWindow("Progman", null);
       if (progman == IntPtr.Zero) return IntPtr.Zero;
@@ -128,22 +143,25 @@ namespace StudyDesk {
       long exStyle = GetWindowLongPtr(progman, GWL_EXSTYLE).ToInt64();
       IsRaisedDesktop = (exStyle & WS_EX_NOREDIRECTIONBITMAP) != 0;
 
+      ShellHost = IntPtr.Zero;
       ShellView = IntPtr.Zero;
       WorkerW = IntPtr.Zero;
       EnumWindows(delegate(IntPtr topLevel, IntPtr state) {
         var defView = FindWindowEx(topLevel, IntPtr.Zero, "SHELLDLL_DefView", null);
         if (defView == IntPtr.Zero) return true;
+        ShellHost = topLevel;
         ShellView = defView;
         WorkerW = FindWindowEx(IntPtr.Zero, topLevel, "WorkerW", null);
         return false;
       }, IntPtr.Zero);
 
       if (IsRaisedDesktop) {
+        if (ShellView == IntPtr.Zero) ShellView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
         WorkerW = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
         return progman;
       }
 
-      return WorkerW != IntPtr.Zero ? WorkerW : progman;
+      return ShellHost != IntPtr.Zero ? ShellHost : progman;
     }
   }
 }
@@ -156,9 +174,10 @@ function Format-Handle([IntPtr]$Handle) {
 
 function Get-DesktopLayerState([IntPtr]$Widget, [IntPtr]$DesktopHost) {
   $parent = [StudyDesk.DesktopLayer]::GetParent($Widget)
+  $aboveShellView = [StudyDesk.DesktopLayer]::IsAboveSibling($Widget, [StudyDesk.DesktopLayer]::ShellView)
   [pscustomobject]@{
     supported = $true
-    attached = ($DesktopHost -ne [IntPtr]::Zero -and $parent -eq $DesktopHost)
+    attached = ($DesktopHost -ne [IntPtr]::Zero -and $parent -eq $DesktopHost -and $aboveShellView)
     widgetHandle = Format-Handle $Widget
     parentHandle = Format-Handle $parent
     parentClass = [StudyDesk.DesktopLayer]::GetClass($parent)
@@ -176,7 +195,7 @@ function Invoke-DesktopLayer([string]$Action, [long]$Handle, [int]$X, [int]$Y, [
 
   if ($Action -eq 'attach') {
     $style = [StudyDesk.DesktopLayer]::GetWindowLongPtr($widget, [StudyDesk.DesktopLayer]::GWL_STYLE).ToInt64()
-    $style = ($style -band (-bnot [StudyDesk.DesktopLayer]::WS_POPUP)) -bor [StudyDesk.DesktopLayer]::WS_CHILD
+    $style = ($style -band (-bnot [StudyDesk.DesktopLayer]::WS_POPUP)) -bor [StudyDesk.DesktopLayer]::WS_CHILD -bor [StudyDesk.DesktopLayer]::WS_CLIPSIBLINGS
     [StudyDesk.DesktopLayer]::SetWindowLongPtr($widget, [StudyDesk.DesktopLayer]::GWL_STYLE, [IntPtr]$style)
 
     if ([StudyDesk.DesktopLayer]::IsRaisedDesktop) {

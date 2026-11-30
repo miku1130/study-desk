@@ -1,3 +1,6 @@
+import { execFileSync } from 'child_process'
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
 import { describe, expect, it } from 'vitest'
 import { nativeWindowHandleToBigInt, parseDesktopLayerStatus } from '../src/main/windowsDesktopLayer'
 
@@ -24,5 +27,28 @@ describe('Windows desktop layer bridge', () => {
       parentClass: 'Progman',
       hostClass: 'Progman'
     })
+  })
+
+  it('attaches non-raised desktops to the SHELLDLL_DefView host and checks Z-order', () => {
+    const source = readFileSync(resolve(__dirname, '../src/main/windowsDesktopLayer.ts'), 'utf8')
+    const match = source.match(/const WINDOWS_DESKTOP_BRIDGE = String\.raw`([\s\S]*?)`\r?\n/)
+    expect(match).not.toBeNull()
+    const bridge = match![1]
+
+    expect(bridge).toContain('return ShellHost != IntPtr.Zero ? ShellHost : progman;')
+    expect(bridge).toContain('IsAboveSibling($Widget, [StudyDesk.DesktopLayer]::ShellView)')
+
+    if (process.platform === 'win32') {
+      const probe = `${bridge}\n$h = [StudyDesk.DesktopLayer]::FindDesktopHost()\n[pscustomobject]@{ host = Format-Handle $h; shellViewParent = Format-Handle ([StudyDesk.DesktopLayer]::GetParent([StudyDesk.DesktopLayer]::ShellView)) } | ConvertTo-Json -Compress`
+      const encoded = Buffer.from(probe, 'utf16le').toString('base64')
+      const out = execFileSync(
+        'powershell.exe',
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+        { encoding: 'utf8', windowsHide: true, timeout: 12_000 }
+      ).trim()
+      const result = JSON.parse(out) as { host: string; shellViewParent: string }
+      expect(result.host).not.toBe('0x0')
+      expect(result.host).toBe(result.shellViewParent)
+    }
   })
 })

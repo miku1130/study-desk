@@ -1,5 +1,49 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { resolvePointerInteractive, widgetTooltipText } from '../src/renderer/src/lib/widgetPointer'
+
+const mockWindows: Array<{
+  setIgnoreMouseEvents: ReturnType<typeof vi.fn>
+  setOpacity: ReturnType<typeof vi.fn>
+  setAlwaysOnTop: ReturnType<typeof vi.fn>
+  setMovable: ReturnType<typeof vi.fn>
+  setResizable: ReturnType<typeof vi.fn>
+  setBounds: ReturnType<typeof vi.fn>
+  getBounds: ReturnType<typeof vi.fn>
+  isDestroyed: ReturnType<typeof vi.fn>
+  close: ReturnType<typeof vi.fn>
+  loadURL: ReturnType<typeof vi.fn>
+  loadFile: ReturnType<typeof vi.fn>
+  once: ReturnType<typeof vi.fn>
+  on: ReturnType<typeof vi.fn>
+  webContents: { id: number; send: ReturnType<typeof vi.fn> }
+}> = []
+
+vi.mock('electron', () => ({
+  BrowserWindow: vi.fn(function () {
+    const win = {
+      setIgnoreMouseEvents: vi.fn(),
+      setOpacity: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      setMovable: vi.fn(),
+      setResizable: vi.fn(),
+      setBounds: vi.fn(),
+      getBounds: vi.fn(() => ({ x: 100, y: 100, width: 340, height: 218 })),
+      isDestroyed: vi.fn(() => false),
+      close: vi.fn(),
+      loadURL: vi.fn(),
+      loadFile: vi.fn(),
+      once: vi.fn(),
+      on: vi.fn(),
+      webContents: { id: 1, send: vi.fn() }
+    }
+    mockWindows.push(win)
+    return win
+  }),
+  screen: {
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } })
+  }
+}))
 
 describe('锁定摆件的鼠标穿透状态', () => {
   it('指针移到小锁上时让窗口接收鼠标', () => {
@@ -41,5 +85,27 @@ describe('锁定摆件的原生提示条', () => {
 
   it('未锁定时保留原生提示', () => {
     expect(widgetTooltipText(false, '锁定摆件')).toBe('锁定摆件')
+  })
+})
+
+describe('主进程穿透保护', () => {
+  it('未锁定摆件拒绝被滞后的穿透请求关闭交互', async () => {
+    const { syncDesktopWidgets, setDesktopWidgetPointerInteractive, closeDesktopWidgets } = await import(
+      '../src/main/widget'
+    )
+    mockWindows.length = 0
+    syncDesktopWidgets([{ id: 'w-unlocked', enabled: true, locked: false }])
+    const win = mockWindows[0]
+    win.setIgnoreMouseEvents.mockClear()
+
+    expect(setDesktopWidgetPointerInteractive('w-unlocked', false)).toBe(true)
+    expect(win.setIgnoreMouseEvents).not.toHaveBeenCalled()
+
+    syncDesktopWidgets([{ id: 'w-unlocked', enabled: true, locked: true }])
+    win.setIgnoreMouseEvents.mockClear()
+    expect(setDesktopWidgetPointerInteractive('w-unlocked', false)).toBe(true)
+    expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(true, { forward: true })
+
+    closeDesktopWidgets()
   })
 })

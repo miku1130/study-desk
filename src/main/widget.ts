@@ -236,6 +236,8 @@ export function closeDesktopWidgets(): void {
 export function setDesktopWidgetPointerInteractive(id: string, interactive: boolean): boolean {
   const win = desktopWidgetWins.get(id)
   if (!win || win.isDestroyed()) return false
+  // 未锁定摆件始终保持整体可交互，忽略锁定态残留的滞后穿透请求。
+  if (!interactive && !desktopWidgetConfigs.get(id)?.locked) return true
   setPointerPassthrough(win, !interactive)
   return true
 }
