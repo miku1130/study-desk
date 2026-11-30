@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { resolvePointerInteractive, widgetTooltipText } from '../src/renderer/src/lib/widgetPointer'
 
+const attachWindowToDesktopMock = vi.fn(async () => ({ supported: true, attached: true }))
+vi.mock('../src/main/windowsDesktopLayer', () => ({
+  attachWindowToDesktop: attachWindowToDesktopMock,
+  inspectDesktopAttachment: vi.fn(async () => ({ supported: true, attached: true }))
+}))
+
 const mockWindows: Array<{
   setIgnoreMouseEvents: ReturnType<typeof vi.fn>
   setOpacity: ReturnType<typeof vi.fn>
@@ -8,6 +14,7 @@ const mockWindows: Array<{
   setMovable: ReturnType<typeof vi.fn>
   setResizable: ReturnType<typeof vi.fn>
   setBounds: ReturnType<typeof vi.fn>
+  setPosition: ReturnType<typeof vi.fn>
   getBounds: ReturnType<typeof vi.fn>
   isDestroyed: ReturnType<typeof vi.fn>
   close: ReturnType<typeof vi.fn>
@@ -27,6 +34,7 @@ vi.mock('electron', () => ({
       setMovable: vi.fn(),
       setResizable: vi.fn(),
       setBounds: vi.fn(),
+      setPosition: vi.fn(),
       getBounds: vi.fn(() => ({ x: 100, y: 100, width: 340, height: 218 })),
       isDestroyed: vi.fn(() => false),
       close: vi.fn(),
@@ -41,7 +49,13 @@ vi.mock('electron', () => ({
   }),
   screen: {
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
-    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } })
+    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    dipToScreenRect: (_win: unknown, rect: { x: number; y: number; width: number; height: number }) => ({
+      x: Math.round(rect.x * 1.25),
+      y: Math.round(rect.y * 1.25),
+      width: Math.round(rect.width * 1.25),
+      height: Math.round(rect.height * 1.25)
+    })
   }
 }))
 
@@ -105,6 +119,31 @@ describe('主进程穿透保护', () => {
     win.setIgnoreMouseEvents.mockClear()
     expect(setDesktopWidgetPointerInteractive('w-unlocked', false)).toBe(true)
     expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(true, { forward: true })
+
+    closeDesktopWidgets()
+  })
+
+  it('高 DPI 下拖动锁定权威尺寸并在挂载桌面层时转换为物理像素', async () => {
+    const { syncDesktopWidgets, moveDesktopWidget, endDesktopWidgetDrag, closeDesktopWidgets } = await import(
+      '../src/main/widget'
+    )
+    mockWindows.length = 0
+    attachWindowToDesktopMock.mockClear()
+    const persisted = vi.fn()
+    syncDesktopWidgets([{ id: 'w-dpi', enabled: true, locked: false, width: 320, height: 200 }], persisted)
+    const win = mockWindows[0]
+    // 模拟 Windows 非 100% DPI 下 getBounds 返回 +2 DIP 膨胀值
+    win.getBounds.mockReturnValue({ x: 200, y: 160, width: 322, height: 202 })
+
+    expect(moveDesktopWidget('w-dpi', 1, 240, 180)).toBe(true)
+    expect(win.setPosition).not.toHaveBeenCalled()
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 240, y: 180, width: 320, height: 200 })
+
+    expect(await endDesktopWidgetDrag('w-dpi', 1, 240, 180)).toBe(true)
+    expect(persisted).toHaveBeenLastCalledWith('w-dpi', { x: 240, y: 180, width: 320, height: 200 })
+    if (process.platform === 'win32') {
+      expect(attachWindowToDesktopMock).toHaveBeenLastCalledWith(win, { x: 300, y: 225, width: 400, height: 250 })
+    }
 
     closeDesktopWidgets()
   })

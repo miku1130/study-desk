@@ -92,6 +92,18 @@ namespace StudyDesk {
     public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 
     [DllImport("user32.dll")]
+    public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
+    public static void EnablePerMonitorDpi() {
+      // powershell.exe 默认以 DPI-Unaware 运行，需切到 Per-Monitor v2 才能与 Electron 的物理像素坐标一致。
+      try {
+        if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero) {
+          SetThreadDpiAwarenessContext(new IntPtr(-3));
+        }
+      } catch {}
+    }
+
+    [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hwnd, int command);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -187,6 +199,7 @@ function Get-DesktopLayerState([IntPtr]$Widget, [IntPtr]$DesktopHost) {
 }
 
 function Invoke-DesktopLayer([string]$Action, [long]$Handle, [int]$X, [int]$Y, [int]$Width, [int]$Height) {
+  [StudyDesk.DesktopLayer]::EnablePerMonitorDpi()
   $widget = [IntPtr]$Handle
   if (-not [StudyDesk.DesktopLayer]::IsWindow($widget)) { throw 'Electron window handle is invalid.' }
 

@@ -23,6 +23,7 @@ type BoundsHandler = (id: string, bounds: { x: number; y: number; width: number;
 
 const desktopWidgetWins = new Map<string, BrowserWindow>()
 const desktopWidgetConfigs = new Map<string, DesktopWidgetConfig>()
+const desktopWidgetSizes = new Map<string, { width: number; height: number }>()
 const desktopLayerTasks = new Map<string, Promise<DesktopLayerStatus | null>>()
 let onDesktopWidgetBounds: BoundsHandler | null = null
 let desktopLayerHealthTimer: NodeJS.Timeout | null = null
@@ -71,6 +72,21 @@ function setPointerPassthrough(win: BrowserWindow, passthrough: boolean): void {
   win.setOpacity(1)
 }
 
+function widgetBounds(id: string, win: BrowserWindow): { x: number; y: number; width: number; height: number } {
+  const bounds = win.getBounds()
+  const size = desktopWidgetSizes.get(id)
+  return size ? { x: bounds.x, y: bounds.y, width: size.width, height: size.height } : bounds
+}
+
+function toPhysicalBounds(
+  win: BrowserWindow,
+  bounds: { x: number; y: number; width: number; height: number }
+): { x: number; y: number; width: number; height: number } {
+  // SetWindowPos 在 Per-Monitor DPI 模式下使用物理像素，避免直接传 DIP 导致每次挂载按缩放比缩小。
+  if (process.platform !== 'win32' || typeof screen.dipToScreenRect !== 'function') return bounds
+  return screen.dipToScreenRect(win, bounds)
+}
+
 function applyDesktopWidgetConfig(
   win: BrowserWindow,
   config: DesktopWidgetConfig,
@@ -83,8 +99,9 @@ function applyDesktopWidgetConfig(
   // 摆件位于 Explorer 桌面层，不需要置顶，也不会遮挡其他应用。
   win.setAlwaysOnTop(false)
   setPointerPassthrough(win, locked)
-  const bounds = win.getBounds()
+  const bounds = widgetBounds(config.id, win)
   const size = resizeToConfiguredSize ? widgetDimensions(config) : { width: bounds.width, height: bounds.height }
+  if (resizeToConfiguredSize) desktopWidgetSizes.set(config.id, size)
   const next = fitToDisplay({ ...bounds, ...size })
   if (
     bounds.x !== next.x ||
@@ -100,12 +117,12 @@ function applyDesktopWidgetConfig(
 function attachDesktopLayer(
   id: string,
   win: BrowserWindow,
-  bounds = win.getBounds()
+  bounds = widgetBounds(id, win)
 ): Promise<DesktopLayerStatus | null> {
   const currentTask = desktopLayerTasks.get(id)
   if (currentTask) return currentTask
 
-  const task = attachWindowToDesktop(win, bounds)
+  const task = attachWindowToDesktop(win, toPhysicalBounds(win, bounds))
     .catch((error) => {
       console.warn(`[desktop-widget] 挂载桌面层失败 (${id}):`, error)
       return null
@@ -183,14 +200,17 @@ function createDesktopWidget(config: DesktopWidgetConfig, index: number): Browse
     })
   })
 
+  desktopWidgetSizes.set(config.id, { width: initialBounds.width, height: initialBounds.height })
+
   const persistBounds = (): void => {
-    if (!win.isDestroyed()) onDesktopWidgetBounds?.(config.id, win.getBounds())
+    if (!win.isDestroyed()) onDesktopWidgetBounds?.(config.id, widgetBounds(config.id, win))
   }
   win.on('moved', persistBounds)
   win.on('resized', persistBounds)
   win.on('closed', () => {
     desktopWidgetWins.delete(config.id)
     desktopWidgetConfigs.delete(config.id)
+    desktopWidgetSizes.delete(config.id)
     desktopLayerTasks.delete(config.id)
     if (desktopWidgetWins.size === 0) stopDesktopLayerHealthCheck()
   })
@@ -229,6 +249,7 @@ export function closeDesktopWidgets(): void {
   for (const win of desktopWidgetWins.values()) win.close()
   desktopWidgetWins.clear()
   desktopWidgetConfigs.clear()
+  desktopWidgetSizes.clear()
   desktopLayerTasks.clear()
   stopDesktopLayerHealthCheck()
 }
@@ -245,15 +266,16 @@ export function setDesktopWidgetPointerInteractive(id: string, interactive: bool
 export function resizeDesktopWidget(id: string, senderId: number, width: number, height: number): boolean {
   const win = movableDesktopWidget(id, senderId)
   if (!win || !Number.isFinite(width) || !Number.isFinite(height)) return false
-  const bounds = win.getBounds()
+  const bounds = widgetBounds(id, win)
   const next = fitToDisplay({
     ...bounds,
     width: Math.max(220, Math.min(800, Math.round(width))),
     height: Math.max(150, Math.min(600, Math.round(height)))
   })
   if (bounds.width === next.width && bounds.height === next.height) return true
+  desktopWidgetSizes.set(id, { width: next.width, height: next.height })
   win.setBounds(next)
-  onDesktopWidgetBounds?.(id, win.getBounds())
+  onDesktopWidgetBounds?.(id, next)
   return true
 }
 
@@ -261,7 +283,7 @@ export function resizeDesktopWidget(id: string, senderId: number, width: number,
 export function getDesktopWidgetBounds(id: string): { x: number; y: number; width: number; height: number } | null {
   const win = desktopWidgetWins.get(id)
   if (!win || win.isDestroyed()) return null
-  return win.getBounds()
+  return widgetBounds(id, win)
 }
 
 function movableDesktopWidget(id: string, senderId: number): BrowserWindow | null {
@@ -275,14 +297,17 @@ export function beginDesktopWidgetDrag(
   id: string,
   senderId: number
 ): { x: number; y: number; width: number; height: number } | null {
-  return movableDesktopWidget(id, senderId)?.getBounds() ?? null
+  const win = movableDesktopWidget(id, senderId)
+  return win ? widgetBounds(id, win) : null
 }
 
 export function moveDesktopWidget(id: string, senderId: number, x: number, y: number): boolean {
   const win = movableDesktopWidget(id, senderId)
   if (!win || !Number.isFinite(x) || !Number.isFinite(y)) return false
-  const next = fitToDisplay({ ...win.getBounds(), x: Math.round(x), y: Math.round(y) })
-  win.setPosition(next.x, next.y)
+  const current = widgetBounds(id, win)
+  const next = fitToDisplay({ x: Math.round(x), y: Math.round(y), width: current.width, height: current.height })
+  // 透明无边框子窗口在非 100% DPI 下调用 setPosition 会每帧胀大 2 DIP，改用显式宽高 setBounds 锁定尺寸。
+  win.setBounds(next)
   return true
 }
 
@@ -293,10 +318,12 @@ export async function endDesktopWidgetDrag(
   y: number
 ): Promise<boolean> {
   const win = movableDesktopWidget(id, senderId)
-  if (!win || !moveDesktopWidget(id, senderId, x, y)) return false
-  const bounds = win.getBounds()
-  await attachDesktopLayer(id, win, bounds)
-  onDesktopWidgetBounds?.(id, bounds)
+  if (!win || !Number.isFinite(x) || !Number.isFinite(y)) return false
+  const current = widgetBounds(id, win)
+  const next = fitToDisplay({ x: Math.round(x), y: Math.round(y), width: current.width, height: current.height })
+  win.setBounds(next)
+  await attachDesktopLayer(id, win, next)
+  onDesktopWidgetBounds?.(id, next)
   return true
 }
 

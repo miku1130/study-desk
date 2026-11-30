@@ -37,9 +37,10 @@ describe('Windows desktop layer bridge', () => {
 
     expect(bridge).toContain('return ShellHost != IntPtr.Zero ? ShellHost : progman;')
     expect(bridge).toContain('IsAboveSibling($Widget, [StudyDesk.DesktopLayer]::ShellView)')
+    expect(bridge).toContain('[StudyDesk.DesktopLayer]::EnablePerMonitorDpi()')
 
     if (process.platform === 'win32') {
-      const probe = `${bridge}\n$h = [StudyDesk.DesktopLayer]::FindDesktopHost()\n[pscustomobject]@{ host = Format-Handle $h; shellViewParent = Format-Handle ([StudyDesk.DesktopLayer]::GetParent([StudyDesk.DesktopLayer]::ShellView)) } | ConvertTo-Json -Compress`
+      const probe = `${bridge}\n[StudyDesk.DesktopLayer]::EnablePerMonitorDpi()\n$h = [StudyDesk.DesktopLayer]::FindDesktopHost()\n[pscustomobject]@{ host = Format-Handle $h; shellViewParent = Format-Handle ([StudyDesk.DesktopLayer]::GetParent([StudyDesk.DesktopLayer]::ShellView)) } | ConvertTo-Json -Compress`
       const encoded = Buffer.from(probe, 'utf16le').toString('base64')
       const out = execFileSync(
         'powershell.exe',

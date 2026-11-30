@@ -69,6 +69,7 @@ interface DragSession {
   pointerOrigin: DragPoint
   windowOrigin: DragPoint
   latestPosition: DragPoint
+  moved: boolean
 }
 
 interface ResizeSession {
@@ -143,17 +144,20 @@ async function startDrag(event: PointerEvent): Promise<void> {
   const bounds = await window.api.desktopWidgets.beginDrag(config.value.id)
   if (!bounds || !card.hasPointerCapture(event.pointerId)) return
   const windowOrigin = { x: bounds.x, y: bounds.y }
-  dragSession = { pointerId: event.pointerId, pointerOrigin, windowOrigin, latestPosition: windowOrigin }
+  dragSession = { pointerId: event.pointerId, pointerOrigin, windowOrigin, latestPosition: windowOrigin, moved: false }
   card.classList.add('dragging')
 }
 
 function moveDrag(event: PointerEvent): void {
   const session = dragSession
   if (!session || session.pointerId !== event.pointerId || !config.value) return
-  session.latestPosition = calculateWidgetDragPosition(session.windowOrigin, session.pointerOrigin, {
+  const nextPosition = calculateWidgetDragPosition(session.windowOrigin, session.pointerOrigin, {
     x: event.screenX,
     y: event.screenY
   })
+  if (nextPosition.x === session.latestPosition.x && nextPosition.y === session.latestPosition.y) return
+  session.moved = true
+  session.latestPosition = nextPosition
   if (moveFrame) return
   moveFrame = requestAnimationFrame(() => {
     moveFrame = 0
@@ -176,6 +180,8 @@ function endDrag(event: PointerEvent): void {
   dragSession = null
   const root = event.currentTarget as HTMLElement
   root.classList.remove('dragging')
+  // 普通点击未产生位移时无需移动窗口或重新挂载桌面层。
+  if (!session.moved) return
   void window.api.desktopWidgets.endDrag(
     config.value.id,
     session.latestPosition.x,
